@@ -8,6 +8,7 @@ Editor de imágenes ultra simple para **Windows 11**, escrito en Rust y pensado 
 - **Cambiar tamaño (Resize)**: Ancho y alto en píxeles con *Mantener proporción* activado por defecto y atajos de 1 clic (50%, 75%, WhatsApp/Mail 1280 px, Full HD 1920 px).
 - **Tono automático (tono y color)**: Mejora exposición, contraste y balance de color en un solo clic.
 - **Brillo y Contraste**: Vista previa en tiempo real, botones `-`/`+` para ajuste fino y botón *Mantener para ver original*.
+- **Rotar**: Giro sin pérdida de 90° a la derecha, 90° a la izquierda y 180° (dar vuelta) en un solo clic.
 - **Pestañas múltiples**: Con asterisco naranja (`*`) cuando hay cambios sin guardar, botón de cierre (`X`) con confirmación y navegación rápida con `Ctrl+Tab` y `Shift+Ctrl+Tab`.
 - **Zoom y movimiento estilo Photoshop**: Rueda del mouse para zoom al cursor, arrastrar directo (o `Espacio + arrastrar` / clic central) para mover, y botón **Ajustar** en la barra inferior.
 - **Deshacer / Rehacer** (`Ctrl+Z` / `Ctrl+Y`) hasta 20 pasos por imagen.

@@ -110,13 +110,15 @@ impl JpgQualityDialog {
                     ];
                     for (label, val) in presets {
                         let selected = self.quality == val;
-                        let btn = egui::Button::new(RichText::new(label).size(15.0))
-                            .min_size(Vec2::new(136.0, 38.0))
-                            .fill(if selected {
-                                Color32::from_rgb(45, 115, 200)
-                            } else {
-                                Color32::from_rgb(56, 60, 68)
-                            });
+                        let btn = egui::Button::new(
+                            RichText::new(label).size(15.0).color(Color32::WHITE),
+                        )
+                        .min_size(Vec2::new(136.0, 38.0))
+                        .fill(if selected {
+                            Color32::from_rgb(45, 115, 200)
+                        } else {
+                            Color32::from_rgb(56, 60, 68)
+                        });
                         if ui.add(btn).clicked() {
                             self.quality = val;
                         }

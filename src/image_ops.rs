@@ -365,6 +365,21 @@ pub fn adjust_brightness_contrast(img: &RgbaImage, brightness: i32, contrast: i3
     out
 }
 
+/// Lossless 90-degree clockwise rotation, preserving alpha channel.
+pub fn rotate_90_cw(img: &RgbaImage) -> RgbaImage {
+    image::imageops::rotate90(img)
+}
+
+/// Lossless 90-degree counter-clockwise rotation, preserving alpha channel.
+pub fn rotate_90_ccw(img: &RgbaImage) -> RgbaImage {
+    image::imageops::rotate270(img)
+}
+
+/// Lossless 180-degree rotation, preserving alpha channel.
+pub fn rotate_180(img: &RgbaImage) -> RgbaImage {
+    image::imageops::rotate180(img)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -430,6 +445,25 @@ mod tests {
 
         let darker = adjust_brightness_contrast(&img, -50, 0);
         assert!(darker.get_pixel(4, 4).0[2] < img.get_pixel(4, 4).0[2]);
+    }
+
+    #[test]
+    fn test_rotations_dimensions_pixels_and_alpha() {
+        let img = sample_rgba_with_alpha(); // 16x12
+        let cw = rotate_90_cw(&img);
+        assert_eq!(cw.dimensions(), (12, 16));
+        assert_eq!(cw.get_pixel(11, 0), img.get_pixel(0, 0));
+        assert!(has_transparency(&cw));
+
+        // 90° CW then 90° CCW returns exact original
+        let back = rotate_90_ccw(&cw);
+        assert_eq!(back, img);
+
+        // Two 90° CW rotations equal 180°, and 180° twice returns exact original
+        let rot180 = rotate_180(&img);
+        assert_eq!(rot180.dimensions(), (16, 12));
+        assert_eq!(rotate_90_cw(&cw), rot180);
+        assert_eq!(rotate_180(&rot180), img);
     }
 
     #[test]

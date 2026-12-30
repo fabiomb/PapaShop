@@ -12,6 +12,10 @@ pub enum Icon {
     Resize,
     AutoTone,
     BrightnessContrast,
+    Rotate,
+    RotateRight,
+    RotateLeft,
+    Rotate180,
 }
 
 /// Draws a crisp vector glyph centered inside `rect`.
@@ -189,7 +193,92 @@ pub fn draw_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32
                 );
             }
         }
+        Icon::Rotate | Icon::RotateRight => {
+            // Circular clockwise arrow: starts bottom-left, sweeps over top to right, pointing down-right
+            let radius = s * 0.31;
+            draw_arc_arrow(
+                painter,
+                c,
+                radius,
+                std::f32::consts::PI * 0.60,
+                std::f32::consts::PI * 1.95,
+                s * 0.16,
+                stroke,
+                false,
+            );
+        }
+        Icon::RotateLeft => {
+            // Mirror of RotateRight: sweeps over top to left, pointing down-left (counter-clockwise)
+            let radius = s * 0.31;
+            draw_arc_arrow(
+                painter,
+                c,
+                radius,
+                std::f32::consts::PI * 0.60,
+                std::f32::consts::PI * 1.95,
+                s * 0.16,
+                stroke,
+                true,
+            );
+        }
+        Icon::Rotate180 => {
+            // Two opposing semicircular arrows (clear 180° rotation glyph)
+            let radius = s * 0.31;
+            draw_arc_arrow(
+                painter,
+                c,
+                radius,
+                std::f32::consts::PI * 1.12,
+                std::f32::consts::PI * 1.88,
+                s * 0.14,
+                stroke,
+                false,
+            );
+            draw_arc_arrow(
+                painter,
+                c,
+                radius,
+                std::f32::consts::PI * 0.12,
+                std::f32::consts::PI * 0.88,
+                s * 0.14,
+                stroke,
+                false,
+            );
+        }
     }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_arc_arrow(
+    painter: &egui::Painter,
+    center: Pos2,
+    radius: f32,
+    start_angle: f32,
+    end_angle: f32,
+    head_len: f32,
+    stroke: Stroke,
+    mirror_x: bool,
+) {
+    let steps = 20usize;
+    let sx = if mirror_x { -1.0 } else { 1.0 };
+    let mut pts = Vec::with_capacity(steps + 1);
+    for i in 0..=steps {
+        let a = start_angle + (end_angle - start_angle) * (i as f32 / steps as f32);
+        pts.push(center + Vec2::new(a.cos() * radius * sx, a.sin() * radius));
+    }
+    let tip = *pts.last().unwrap();
+    painter.add(egui::Shape::line(pts, stroke));
+
+    // Exact tangent at end_angle pointing in travel direction
+    let dir = Vec2::new(-end_angle.sin() * sx, end_angle.cos()).normalized();
+    let back = -dir;
+    let spread = 0.65_f32; // ~37 degrees
+    let (sin_s, cos_s) = spread.sin_cos();
+    let wing1 = Vec2::new(back.x * cos_s - back.y * sin_s, back.x * sin_s + back.y * cos_s);
+    let wing2 = Vec2::new(back.x * cos_s + back.y * sin_s, -back.x * sin_s + back.y * cos_s);
+
+    painter.line_segment([tip, tip + wing1 * head_len], stroke);
+    painter.line_segment([tip, tip + wing2 * head_len], stroke);
 }
 
 fn draw_sparkle(painter: &egui::Painter, center: Pos2, radius: f32, stroke: Stroke) {

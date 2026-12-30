@@ -33,7 +33,12 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "PapaShop",
         options,
-        Box::new(|cc| Ok(Box::new(PapaShopApp::new(cc, initial_files)))),
+        Box::new(|cc| {
+            // Force Windows 11 native title bar / window frame to Dark Mode even on Light Mode OS
+            cc.egui_ctx
+                .send_viewport_cmd(egui::ViewportCommand::SetTheme(egui::SystemTheme::Dark));
+            Ok(Box::new(PapaShopApp::new(cc, initial_files)))
+        }),
     )
 }
 

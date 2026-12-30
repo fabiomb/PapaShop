@@ -112,6 +112,7 @@ enum ActiveTool {
     Crop(CropState),
     Resize(ResizeState),
     BrightnessContrast(BrightnessContrastState),
+    Rotate,
 }
 
 struct ToastMessage {
@@ -447,6 +448,36 @@ impl PapaShopApp {
         if !already && self.active_tab.is_some() {
             self.active_tool =
                 ActiveTool::BrightnessContrast(BrightnessContrastState::default());
+        }
+    }
+
+    fn toggle_rotate_tool(&mut self) {
+        let already = matches!(self.active_tool, ActiveTool::Rotate);
+        self.cancel_active_tool();
+        if !already && self.active_tab.is_some() {
+            self.active_tool = ActiveTool::Rotate;
+        }
+    }
+
+    fn apply_rotation(&mut self, degrees_cw: u16) {
+        let Some(idx) = self.active_tab else {
+            return;
+        };
+        if let Some(doc) = self.tabs.get_mut(idx) {
+            let (rotated, msg) = match degrees_cw {
+                90 => (
+                    image_ops::rotate_90_cw(&doc.image),
+                    "Foto rotada 90° a la derecha",
+                ),
+                270 => (
+                    image_ops::rotate_90_ccw(&doc.image),
+                    "Foto rotada 90° a la izquierda",
+                ),
+                _ => (image_ops::rotate_180(&doc.image), "Foto rotada 180°"),
+            };
+            doc.apply_edit(rotated);
+            doc.needs_fit = true;
+            self.show_toast(msg);
         }
     }
 
@@ -858,6 +889,7 @@ impl PapaShopApp {
         let is_crop = matches!(self.active_tool, ActiveTool::Crop(_));
         let is_resize = matches!(self.active_tool, ActiveTool::Resize(_));
         let is_bc = matches!(self.active_tool, ActiveTool::BrightnessContrast(_));
+        let is_rotate = matches!(self.active_tool, ActiveTool::Rotate);
 
         egui::SidePanel::left("vertical_toolbar")
             .exact_width(102.0)
@@ -905,6 +937,13 @@ impl PapaShopApp {
                     {
                         self.toggle_brightness_tool();
                     }
+
+                    if vertical_tool_button(ui, Icon::Rotate, "Rotar", is_rotate, enabled)
+                        .on_hover_text("Girar la foto 90° a la derecha, 90° a la izquierda o 180°")
+                        .clicked()
+                    {
+                        self.toggle_rotate_tool();
+                    }
                 });
             });
     }
@@ -918,6 +957,7 @@ impl PapaShopApp {
         let mut action_apply_crop = false;
         let mut action_apply_resize: Option<(u32, u32)> = None;
         let mut action_apply_bc: Option<(i32, i32)> = None;
+        let mut action_rotate_cw: Option<u16> = None;
         let mut action_cancel = false;
 
         egui::SidePanel::left("tool_options_panel")
@@ -1345,11 +1385,71 @@ impl PapaShopApp {
                             action_cancel = true;
                         }
                     }
+
+                    ActiveTool::Rotate => {
+                        ui.label(RichText::new("Rotar foto").size(20.0).strong());
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new(
+                                "Tocá un botón para girar la foto. Si te pasás, podés girar hacia el otro lado o usar Deshacer arriba.",
+                            )
+                            .size(14.5)
+                            .color(Color32::from_rgb(205, 212, 224)),
+                        );
+                        ui.add_space(18.0);
+
+                        if panel_icon_button(ui, Icon::RotateRight, "90° a la derecha")
+                            .on_hover_text("Girar un cuarto de vuelta en sentido horario")
+                            .clicked()
+                        {
+                            action_rotate_cw = Some(90);
+                        }
+
+                        ui.add_space(10.0);
+
+                        if panel_icon_button(ui, Icon::RotateLeft, "90° a la izquierda")
+                            .on_hover_text("Girar un cuarto de vuelta en sentido antihorario")
+                            .clicked()
+                        {
+                            action_rotate_cw = Some(270);
+                        }
+
+                        ui.add_space(10.0);
+
+                        if panel_icon_button(ui, Icon::Rotate180, "180° (Dar vuelta)")
+                            .on_hover_text("Dar vuelta la foto completamente (cabeza abajo)")
+                            .clicked()
+                        {
+                            action_rotate_cw = Some(180);
+                        }
+
+                        ui.add_space(22.0);
+                        ui.separator();
+                        ui.add_space(12.0);
+
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new("Listo")
+                                        .size(17.0)
+                                        .strong()
+                                        .color(Color32::WHITE),
+                                )
+                                .fill(GREEN_CONFIRM)
+                                .min_size(Vec2::new(240.0, 44.0)),
+                            )
+                            .clicked()
+                        {
+                            action_cancel = true;
+                        }
+                    }
                 }
             });
 
         if action_apply_crop {
             self.apply_crop();
+        } else if let Some(deg) = action_rotate_cw {
+            self.apply_rotation(deg);
         } else if let Some((nw, nh)) = action_apply_resize {
             if let Some(doc) = self.tabs.get_mut(tab_idx) {
                 let resized = image_ops::resize_image(&doc.image, nw, nh);
@@ -1734,6 +1834,11 @@ impl PapaShopApp {
 
 impl eframe::App for PapaShopApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Keep dark theme locked even if Windows system theme changes at runtime
+        if ctx.theme() != egui::Theme::Dark {
+            ctx.set_theme(egui::Theme::Dark);
+        }
+
         // Intercept OS window close button (X) if any tab has unsaved changes
         if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
             let has_dirty = self.tabs.iter().any(|t| t.modified);
@@ -1899,17 +2004,103 @@ fn vertical_tool_button(
     response
 }
 
+/// Large contextual panel button with crisp vector glyph on the left + clear Spanish label.
+fn panel_icon_button(ui: &mut egui::Ui, icon: Icon, label: &str) -> egui::Response {
+    let desired_size = Vec2::new(240.0, 52.0);
+    let (rect, response) = ui.allocate_exact_size(desired_size, Sense::click());
+
+    if ui.is_rect_visible(rect) {
+        let fill = if response.is_pointer_button_down_on() {
+            Color32::from_rgb(48, 108, 185)
+        } else if response.hovered() {
+            Color32::from_rgb(68, 76, 92)
+        } else {
+            Color32::from_rgb(56, 60, 72)
+        };
+        let border = if response.hovered() {
+            Color32::from_rgb(135, 165, 210)
+        } else {
+            Color32::from_rgb(76, 82, 96)
+        };
+
+        ui.painter().rect_filled(rect, 8.0, fill);
+        ui.painter().rect_stroke(
+            rect,
+            8.0,
+            Stroke::new(1.2_f32, border),
+            egui::StrokeKind::Inside,
+        );
+
+        let icon_rect = egui::Rect::from_center_size(
+            egui::Pos2::new(rect.left() + 30.0, rect.center().y),
+            Vec2::splat(28.0),
+        );
+        draw_icon(ui.painter(), icon_rect, icon, Color32::WHITE);
+
+        ui.painter().text(
+            egui::Pos2::new(rect.left() + 56.0, rect.center().y),
+            egui::Align2::LEFT_CENTER,
+            label,
+            egui::FontId::proportional(16.5),
+            Color32::WHITE,
+        );
+    }
+
+    response
+}
+
 fn configure_accessible_style(ctx: &egui::Context) {
-    let mut style = (*ctx.style()).clone();
-    style.visuals = egui::Visuals::dark();
-    style.visuals.panel_fill = Color32::from_rgb(36, 39, 46);
-    style.visuals.window_fill = Color32::from_rgb(42, 46, 54);
-    style.visuals.window_stroke = Stroke::new(1.5_f32, Color32::from_rgb(82, 90, 108));
-    style.visuals.widgets.noninteractive.fg_stroke.color = Color32::from_rgb(232, 236, 244);
-    style.visuals.widgets.inactive.fg_stroke.color = Color32::from_rgb(238, 242, 248);
-    style.visuals.widgets.hovered.fg_stroke.color = Color32::WHITE;
-    style.visuals.widgets.active.fg_stroke.color = Color32::WHITE;
-    style.visuals.selection.bg_fill = ACCENT_BLUE;
+    // Force dark mode permanently regardless of Windows 11 light/dark system theme
+    ctx.set_theme(egui::Theme::Dark);
+    ctx.options_mut(|o| {
+        o.theme_preference = egui::ThemePreference::Dark;
+        o.fallback_theme = egui::Theme::Dark;
+    });
+
+    let mut style = egui::Style::default();
+    let mut visuals = egui::Visuals::dark();
+
+    visuals.dark_mode = true;
+    visuals.override_text_color = Some(Color32::from_rgb(238, 242, 248));
+    visuals.panel_fill = Color32::from_rgb(36, 39, 46);
+    visuals.window_fill = Color32::from_rgb(42, 46, 54);
+    visuals.window_stroke = Stroke::new(1.5_f32, Color32::from_rgb(86, 94, 114));
+    visuals.extreme_bg_color = Color32::from_rgb(26, 29, 35);
+    visuals.faint_bg_color = Color32::from_rgb(46, 50, 60);
+    visuals.selection.bg_fill = ACCENT_BLUE;
+    visuals.selection.stroke = Stroke::new(1.0_f32, Color32::WHITE);
+
+    // Non-interactive labels/separators
+    visuals.widgets.noninteractive.bg_fill = Color32::from_rgb(36, 39, 46);
+    visuals.widgets.noninteractive.weak_bg_fill = Color32::from_rgb(42, 46, 54);
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(66, 72, 86));
+    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(232, 236, 244));
+
+    // Standard buttons, sliders, checkboxes (inactive)
+    visuals.widgets.inactive.bg_fill = Color32::from_rgb(56, 61, 72);
+    visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(56, 61, 72);
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(82, 88, 104));
+    visuals.widgets.inactive.fg_stroke = Stroke::new(1.5_f32, Color32::from_rgb(240, 244, 250));
+
+    // Hovered controls
+    visuals.widgets.hovered.bg_fill = Color32::from_rgb(72, 79, 94);
+    visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(72, 79, 94);
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.2_f32, Color32::from_rgb(130, 150, 185));
+    visuals.widgets.hovered.fg_stroke = Stroke::new(1.5_f32, Color32::WHITE);
+
+    // Pressed/active controls
+    visuals.widgets.active.bg_fill = ACCENT_BLUE;
+    visuals.widgets.active.weak_bg_fill = Color32::from_rgb(46, 110, 190);
+    visuals.widgets.active.bg_stroke = Stroke::new(1.2_f32, Color32::WHITE);
+    visuals.widgets.active.fg_stroke = Stroke::new(2.0_f32, Color32::WHITE);
+
+    // Open combo/popup widgets
+    visuals.widgets.open.bg_fill = Color32::from_rgb(62, 68, 82);
+    visuals.widgets.open.weak_bg_fill = Color32::from_rgb(62, 68, 82);
+    visuals.widgets.open.bg_stroke = Stroke::new(1.0_f32, ACCENT_BLUE);
+    visuals.widgets.open.fg_stroke = Stroke::new(1.5_f32, Color32::WHITE);
+
+    style.visuals = visuals;
 
     // Larger, comfortable base typography for an 80-year-old user
     style.text_styles.insert(
@@ -1928,5 +2119,7 @@ fn configure_accessible_style(ctx: &egui::Context) {
     style.spacing.interact_size.y = 32.0;
     style.spacing.button_padding = Vec2::new(12.0, 7.0);
 
-    ctx.set_style(style);
+    // Apply the exact same dark style to BOTH themes so Windows Light Mode can never leak in
+    ctx.set_style_of(egui::Theme::Dark, style.clone());
+    ctx.set_style_of(egui::Theme::Light, style);
 }
