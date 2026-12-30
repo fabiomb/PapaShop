@@ -1,0 +1,210 @@
+use eframe::egui::{self, Color32, Pos2, Rect, Stroke, Vec2};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Icon {
+    Open,
+    Save,
+    SaveAs,
+    Undo,
+    Redo,
+    Exit,
+    Crop,
+    Resize,
+    AutoTone,
+    BrightnessContrast,
+}
+
+/// Draws a crisp vector glyph centered inside `rect`.
+pub fn draw_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32) {
+    let s = rect.width().min(rect.height());
+    let c = rect.center();
+    let p = |x: f32, y: f32| Pos2::new(c.x + x * s, c.y + y * s);
+    let sw = (s * 0.085).max(1.8);
+    let stroke = Stroke::new(sw, color);
+    let thin = Stroke::new((s * 0.065).max(1.4), color);
+
+    match icon {
+        Icon::Open => {
+            // Classic open folder outline
+            let pts = vec![
+                p(-0.42, -0.28),
+                p(-0.10, -0.28),
+                p(0.00, -0.15),
+                p(0.38, -0.15),
+                p(0.38, 0.00),
+            ];
+            painter.add(egui::Shape::line(pts, stroke));
+            let front = vec![
+                p(-0.42, -0.28),
+                p(-0.42, 0.30),
+                p(0.32, 0.30),
+                p(0.45, 0.00),
+                p(-0.28, 0.00),
+                p(-0.42, 0.30),
+            ];
+            painter.add(egui::Shape::line(front, stroke));
+        }
+        Icon::Save => {
+            // Classic floppy disk (instantly recognizable)
+            let body = vec![
+                p(-0.36, -0.36),
+                p(0.22, -0.36),
+                p(0.36, -0.22),
+                p(0.36, 0.36),
+                p(-0.36, 0.36),
+                p(-0.36, -0.36),
+            ];
+            painter.add(egui::Shape::line(body, stroke));
+            // Top metal shutter
+            let top_box = Rect::from_min_max(p(-0.20, -0.36), p(0.14, -0.10));
+            painter.rect_stroke(top_box, 1.0, thin, egui::StrokeKind::Middle);
+            // Bottom label area
+            let bot_box = Rect::from_min_max(p(-0.22, 0.04), p(0.22, 0.36));
+            painter.rect_stroke(bot_box, 1.0, thin, egui::StrokeKind::Middle);
+        }
+        Icon::SaveAs => {
+            // Floppy disk shifted slightly left + small plus/pencil spark
+            let body = vec![
+                p(-0.40, -0.34),
+                p(0.12, -0.34),
+                p(0.24, -0.22),
+                p(0.24, 0.34),
+                p(-0.40, 0.34),
+                p(-0.40, -0.34),
+            ];
+            painter.add(egui::Shape::line(body, stroke));
+            let top_box = Rect::from_min_max(p(-0.26, -0.34), p(0.06, -0.12));
+            painter.rect_stroke(top_box, 1.0, thin, egui::StrokeKind::Middle);
+            // Small '+' badge bottom right
+            painter.line_segment([p(0.28, 0.20), p(0.46, 0.20)], stroke);
+            painter.line_segment([p(0.37, 0.11), p(0.37, 0.29)], stroke);
+        }
+        Icon::Undo => {
+            // Curved arrow pointing left
+            let pts = vec![
+                p(-0.32, -0.06),
+                p(0.10, -0.06),
+                p(0.26, 0.00),
+                p(0.32, 0.14),
+                p(0.26, 0.28),
+                p(0.10, 0.34),
+                p(-0.08, 0.34),
+            ];
+            painter.add(egui::Shape::line(pts, stroke));
+            // Arrowhead
+            painter.line_segment([p(-0.34, -0.06), p(-0.14, -0.26)], stroke);
+            painter.line_segment([p(-0.34, -0.06), p(-0.14, 0.14)], stroke);
+        }
+        Icon::Redo => {
+            // Curved arrow pointing right
+            let pts = vec![
+                p(0.32, -0.06),
+                p(-0.10, -0.06),
+                p(-0.26, 0.00),
+                p(-0.32, 0.14),
+                p(-0.26, 0.28),
+                p(-0.10, 0.34),
+                p(0.08, 0.34),
+            ];
+            painter.add(egui::Shape::line(pts, stroke));
+            // Arrowhead
+            painter.line_segment([p(0.34, -0.06), p(0.14, -0.26)], stroke);
+            painter.line_segment([p(0.34, -0.06), p(0.14, 0.14)], stroke);
+        }
+        Icon::Exit => {
+            // Door frame on left
+            let door = vec![
+                p(0.06, -0.34),
+                p(-0.34, -0.34),
+                p(-0.34, 0.34),
+                p(0.06, 0.34),
+            ];
+            painter.add(egui::Shape::line(door, stroke));
+            // Right-pointing exit arrow
+            painter.line_segment([p(-0.08, 0.00), p(0.38, 0.00)], stroke);
+            painter.line_segment([p(0.38, 0.00), p(0.20, -0.18)], stroke);
+            painter.line_segment([p(0.38, 0.00), p(0.20, 0.18)], stroke);
+        }
+        Icon::Crop => {
+            // Classic Photoshop-style interlocking crop brackets
+            // Vertical-left to horizontal-bottom
+            painter.line_segment([p(-0.20, -0.40), p(-0.20, 0.20)], stroke);
+            painter.line_segment([p(-0.20, 0.20), p(0.40, 0.20)], stroke);
+            // Horizontal-top to vertical-right
+            painter.line_segment([p(-0.40, -0.20), p(0.20, -0.20)], stroke);
+            painter.line_segment([p(0.20, -0.20), p(0.20, 0.40)], stroke);
+            // Subtle diagonal guide
+            painter.line_segment(
+                [p(-0.18, 0.18), p(0.34, -0.34)],
+                Stroke::new((s * 0.05).max(1.2), color.gamma_multiply(0.65)),
+            );
+        }
+        Icon::Resize => {
+            // Outer dashed/solid frame + inner smaller frame + diagonal arrow
+            let outer = Rect::from_min_max(p(-0.38, -0.38), p(0.38, 0.38));
+            painter.rect_stroke(outer, 2.0, thin, egui::StrokeKind::Middle);
+            let inner = Rect::from_min_max(p(-0.38, 0.02), p(-0.02, 0.38));
+            painter.rect_filled(inner, 1.0, color.gamma_multiply(0.30));
+            painter.rect_stroke(inner, 1.0, thin, egui::StrokeKind::Middle);
+            // Expand arrow pointing top-right
+            painter.line_segment([p(-0.02, 0.02), p(0.26, -0.26)], stroke);
+            painter.line_segment([p(0.26, -0.26), p(0.06, -0.26)], stroke);
+            painter.line_segment([p(0.26, -0.26), p(0.26, -0.06)], stroke);
+        }
+        Icon::AutoTone => {
+            // Magic wand + 3 sparkles
+            painter.line_segment([p(-0.36, 0.36), p(0.18, -0.18)], stroke);
+            // Bright wand tip
+            painter.line_segment(
+                [p(0.04, -0.04), p(0.18, -0.18)],
+                Stroke::new(sw * 1.4, color),
+            );
+            // Sparkle 1 (top right)
+            draw_sparkle(painter, p(0.24, -0.26), s * 0.15, thin);
+            // Sparkle 2 (top)
+            draw_sparkle(painter, p(-0.06, -0.30), s * 0.11, thin);
+            // Sparkle 3 (right)
+            draw_sparkle(painter, p(0.30, 0.06), s * 0.11, thin);
+        }
+        Icon::BrightnessContrast => {
+            // Classic sun/contrast circle: left half filled, right half outline + outer sun rays
+            let radius = s * 0.23;
+            painter.circle_stroke(c, radius, stroke);
+            // Fill left semicircle with polygon
+            let mut semi = Vec::with_capacity(18);
+            for i in 0..=16 {
+                let angle = std::f32::consts::FRAC_PI_2
+                    + std::f32::consts::PI * (i as f32 / 16.0);
+                semi.push(c + Vec2::new(angle.cos() * radius, angle.sin() * radius));
+            }
+            painter.add(egui::Shape::convex_polygon(semi, color, Stroke::NONE));
+
+            // 8 clean short rays around the circle
+            for i in 0..8 {
+                let angle = (i as f32) * std::f32::consts::FRAC_PI_4;
+                let dir = Vec2::new(angle.cos(), angle.sin());
+                painter.line_segment(
+                    [c + dir * (s * 0.32), c + dir * (s * 0.42)],
+                    thin,
+                );
+            }
+        }
+    }
+}
+
+fn draw_sparkle(painter: &egui::Painter, center: Pos2, radius: f32, stroke: Stroke) {
+    painter.line_segment(
+        [
+            Pos2::new(center.x - radius, center.y),
+            Pos2::new(center.x + radius, center.y),
+        ],
+        stroke,
+    );
+    painter.line_segment(
+        [
+            Pos2::new(center.x, center.y - radius),
+            Pos2::new(center.x, center.y + radius),
+        ],
+        stroke,
+    );
+}
