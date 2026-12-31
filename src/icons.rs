@@ -16,6 +16,8 @@ pub enum Icon {
     RotateRight,
     RotateLeft,
     Rotate180,
+    RemoveBg,
+    Watermark,
 }
 
 /// Draws a crisp vector glyph centered inside `rect`.
@@ -243,6 +245,44 @@ pub fn draw_icon(painter: &egui::Painter, rect: Rect, icon: Icon, color: Color32
                 s * 0.14,
                 stroke,
                 false,
+            );
+        }
+        Icon::RemoveBg => {
+            // Frame with subtle checkered/removed background dots + crisp foreground object silhouette
+            let frame = Rect::from_min_max(p(-0.38, -0.38), p(0.38, 0.38));
+            painter.rect_stroke(frame, 2.0, thin, egui::StrokeKind::Middle);
+            // Small checkerboard squares in top-left & top-right background corners
+            let sq = s * 0.11;
+            let muted = color.gamma_multiply(0.40);
+            for (gx, gy) in [(-0.32, -0.32), (-0.16, -0.32), (0.20, -0.32), (-0.32, -0.16)] {
+                painter.rect_filled(Rect::from_center_size(p(gx, gy), Vec2::splat(sq)), 0.0, muted);
+            }
+            // Crisp central subject (head + shoulders / vase-like silhouette)
+            painter.circle_filled(p(0.0, -0.08), s * 0.13, color);
+            let base = Rect::from_min_max(p(-0.22, 0.10), p(0.22, 0.34));
+            painter.rect_filled(base, s * 0.09, color);
+        }
+        Icon::Watermark => {
+            // Photo frame + stamp/badge in bottom-right corner
+            let frame = Rect::from_min_max(p(-0.38, -0.34), p(0.38, 0.34));
+            painter.rect_stroke(frame, 2.0, stroke, egui::StrokeKind::Middle);
+            // Faint photo mountain line inside
+            let mtn = vec![
+                p(-0.32, 0.18),
+                p(-0.12, -0.06),
+                p(0.04, 0.10),
+                p(0.16, -0.02),
+            ];
+            painter.add(egui::Shape::line(
+                mtn,
+                Stroke::new((s * 0.055).max(1.2), color.gamma_multiply(0.55)),
+            ));
+            // Bold watermark stamp circle in bottom-right corner
+            painter.circle_filled(p(0.22, 0.18), s * 0.16, color);
+            painter.circle_stroke(
+                p(0.22, 0.18),
+                s * 0.08,
+                Stroke::new((s * 0.05).max(1.2), Color32::from_rgb(38, 41, 48)),
             );
         }
     }

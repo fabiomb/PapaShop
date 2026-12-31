@@ -1,3 +1,5 @@
 /target
+/dist
+/ai_runtime
 *.pdb
 Cargo.lock

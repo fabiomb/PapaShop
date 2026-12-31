@@ -1,3 +1,4 @@
+use crate::bg_remove::{self, BgMode};
 use crate::canvas::{AspectPreset, CanvasRenderer, CropState};
 use crate::dialogs::{
     show_error_dialog, AfterSaveAction, JpgDialogOutcome, JpgQualityDialog, UnsavedOutcome,
@@ -5,9 +6,11 @@ use crate::dialogs::{
 };
 use crate::document::TabDocument;
 use crate::icons::{draw_icon, Icon};
-use crate::image_ops::{self, SaveFormat};
+use crate::image_ops::{self, SaveFormat, WatermarkPosition};
 use eframe::egui::{self, Color32, CornerRadius, Margin, RichText, Sense, Stroke, Vec2};
+use image::{GrayImage, RgbaImage};
 use std::path::PathBuf;
+use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
 const ORANGE_MODIFIED: Color32 = Color32::from_rgb(255, 162, 42);
@@ -107,12 +110,108 @@ impl Default for BrightnessContrastState {
     }
 }
 
+struct RemoveBgState {
+    pending: Option<Receiver<Result<GrayImage, String>>>,
+    mask: Option<GrayImage>,
+    error: Option<String>,
+    mode: BgMode,
+    edge_shift: i32,
+    auto_crop: bool,
+    comparing_original: bool,
+    preview_dirty: bool,
+    started_at: Instant,
+}
+
+struct WatermarkState {
+    path: Option<PathBuf>,
+    image: Option<RgbaImage>,
+    position: WatermarkPosition,
+    size_pct: u32,
+    opacity_pct: u32,
+    comparing_original: bool,
+    preview_dirty: bool,
+}
+
+impl WatermarkState {
+    fn load_with_saved_prefs() -> Self {
+        let mut state = Self {
+            path: None,
+            image: None,
+            position: WatermarkPosition::BottomRight,
+            size_pct: 22,
+            opacity_pct: 55,
+            comparing_original: false,
+            preview_dirty: false,
+        };
+
+        if let Some(cfg_path) = watermark_config_path() {
+            if let Ok(content) = std::fs::read_to_string(cfg_path) {
+                let mut lines = content.lines();
+                if let Some(p) = lines.next().filter(|s| !s.trim().is_empty()) {
+                    let pb = PathBuf::from(p.trim());
+                    if pb.is_file() {
+                        if let Ok((img, _)) = image_ops::load_image(&pb) {
+                            state.path = Some(pb);
+                            state.image = Some(img);
+                            state.preview_dirty = true;
+                        }
+                    }
+                }
+                if let Some(pos_line) = lines.next() {
+                    state.position = WatermarkPosition::from_key(pos_line);
+                }
+                if let Some(sz_line) = lines.next() {
+                    if let Ok(v) = sz_line.trim().parse::<u32>() {
+                        state.size_pct = v.clamp(5, 80);
+                    }
+                }
+                if let Some(op_line) = lines.next() {
+                    if let Ok(v) = op_line.trim().parse::<u32>() {
+                        state.opacity_pct = v.clamp(10, 100);
+                    }
+                }
+            }
+        }
+
+        state
+    }
+
+    fn save_prefs(&self) {
+        if let Some(cfg_path) = watermark_config_path() {
+            if let Some(parent) = cfg_path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let path_str = self
+                .path
+                .as_ref()
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let content = format!(
+                "{}\n{}\n{}\n{}\n",
+                path_str,
+                self.position.as_key(),
+                self.size_pct,
+                self.opacity_pct
+            );
+            let _ = std::fs::write(cfg_path, content);
+        }
+    }
+}
+
+fn watermark_config_path() -> Option<PathBuf> {
+    std::env::var_os("APPDATA")
+        .map(PathBuf::from)
+        .map(|d| d.join("PapaShop").join("watermark.cfg"))
+}
+
 enum ActiveTool {
     None,
     Crop(CropState),
     Resize(ResizeState),
     BrightnessContrast(BrightnessContrastState),
     Rotate,
+    RemoveBg(RemoveBgState),
+    Watermark(WatermarkState),
 }
 
 struct ToastMessage {
@@ -456,6 +555,50 @@ impl PapaShopApp {
         self.cancel_active_tool();
         if !already && self.active_tab.is_some() {
             self.active_tool = ActiveTool::Rotate;
+        }
+    }
+
+    fn toggle_remove_bg_tool(&mut self, ctx: &egui::Context) {
+        let already = matches!(self.active_tool, ActiveTool::RemoveBg(_));
+        self.cancel_active_tool();
+        if already {
+            return;
+        }
+        let Some(idx) = self.active_tab else {
+            return;
+        };
+        let Some(doc) = self.tabs.get(idx) else {
+            return;
+        };
+
+        let img_clone = doc.image.clone();
+        let ctx_clone = ctx.clone();
+        let (tx, rx) = mpsc::channel();
+
+        std::thread::spawn(move || {
+            let res = bg_remove::predict_foreground_mask(&img_clone);
+            let _ = tx.send(res);
+            ctx_clone.request_repaint();
+        });
+
+        self.active_tool = ActiveTool::RemoveBg(RemoveBgState {
+            pending: Some(rx),
+            mask: None,
+            error: None,
+            mode: BgMode::White,
+            edge_shift: 0,
+            auto_crop: false,
+            comparing_original: false,
+            preview_dirty: false,
+            started_at: Instant::now(),
+        });
+    }
+
+    fn toggle_watermark_tool(&mut self) {
+        let already = matches!(self.active_tool, ActiveTool::Watermark(_));
+        self.cancel_active_tool();
+        if !already && self.active_tab.is_some() {
+            self.active_tool = ActiveTool::Watermark(WatermarkState::load_with_saved_prefs());
         }
     }
 
@@ -890,61 +1033,93 @@ impl PapaShopApp {
         let is_resize = matches!(self.active_tool, ActiveTool::Resize(_));
         let is_bc = matches!(self.active_tool, ActiveTool::BrightnessContrast(_));
         let is_rotate = matches!(self.active_tool, ActiveTool::Rotate);
+        let is_remove_bg = matches!(self.active_tool, ActiveTool::RemoveBg(_));
+        let is_watermark = matches!(self.active_tool, ActiveTool::Watermark(_));
 
         egui::SidePanel::left("vertical_toolbar")
-            .exact_width(102.0)
+            .exact_width(110.0)
             .resizable(false)
             .frame(
                 egui::Frame::NONE
                     .fill(Color32::from_rgb(38, 41, 48))
-                    .inner_margin(Margin::symmetric(8, 12))
+                    .inner_margin(Margin::symmetric(8, 10))
                     .stroke(Stroke::new(1.0_f32, Color32::from_rgb(56, 60, 70))),
             )
             .show(ctx, |ui| {
-                ui.vertical_centered(|ui| {
-                    ui.spacing_mut().item_spacing.y = 12.0;
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.vertical_centered(|ui| {
+                            ui.spacing_mut().item_spacing.y = 10.0;
 
-                    if vertical_tool_button(ui, Icon::Crop, "Recortar", is_crop, enabled)
-                        .on_hover_text("Recortar una parte de la foto")
-                        .clicked()
-                    {
-                        self.toggle_crop_tool();
-                    }
+                            if vertical_tool_button(ui, Icon::Crop, "Recortar", is_crop, enabled)
+                                .on_hover_text("Recortar una parte de la foto")
+                                .clicked()
+                            {
+                                self.toggle_crop_tool();
+                            }
 
-                    if vertical_tool_button(ui, Icon::Resize, "Tamaño", is_resize, enabled)
-                        .on_hover_text("Cambiar el ancho y alto de la foto")
-                        .clicked()
-                    {
-                        self.toggle_resize_tool();
-                    }
+                            if vertical_tool_button(ui, Icon::Resize, "Tamaño", is_resize, enabled)
+                                .on_hover_text("Cambiar el ancho y alto de la foto")
+                                .clicked()
+                            {
+                                self.toggle_resize_tool();
+                            }
 
-                    if vertical_tool_button(ui, Icon::AutoTone, "Tono\nAuto", false, enabled)
-                        .on_hover_text("Mejorar automáticamente el tono y los colores en un clic")
-                        .clicked()
-                    {
-                        self.trigger_auto_tone();
-                    }
+                            if vertical_tool_button(ui, Icon::AutoTone, "Tono\nAuto", false, enabled)
+                                .on_hover_text("Mejorar automáticamente el tono y los colores en un clic")
+                                .clicked()
+                            {
+                                self.trigger_auto_tone();
+                            }
 
-                    if vertical_tool_button(
-                        ui,
-                        Icon::BrightnessContrast,
-                        "Brillo y\nContraste",
-                        is_bc,
-                        enabled,
-                    )
-                    .on_hover_text("Ajustar luz (brillo) y fuerza (contraste)")
-                    .clicked()
-                    {
-                        self.toggle_brightness_tool();
-                    }
+                            if vertical_tool_button(
+                                ui,
+                                Icon::BrightnessContrast,
+                                "Brillo y\nContraste",
+                                is_bc,
+                                enabled,
+                            )
+                            .on_hover_text("Ajustar luz (brillo) y fuerza (contraste)")
+                            .clicked()
+                            {
+                                self.toggle_brightness_tool();
+                            }
 
-                    if vertical_tool_button(ui, Icon::Rotate, "Rotar", is_rotate, enabled)
-                        .on_hover_text("Girar la foto 90° a la derecha, 90° a la izquierda o 180°")
-                        .clicked()
-                    {
-                        self.toggle_rotate_tool();
-                    }
-                });
+                            if vertical_tool_button(ui, Icon::Rotate, "Rotar", is_rotate, enabled)
+                                .on_hover_text("Girar la foto 90° a la derecha, 90° a la izquierda o 180°")
+                                .clicked()
+                            {
+                                self.toggle_rotate_tool();
+                            }
+
+                            if vertical_tool_button(
+                                ui,
+                                Icon::RemoveBg,
+                                "Quitar\nfondo",
+                                is_remove_bg,
+                                enabled,
+                            )
+                            .on_hover_text("Detectar el objeto principal y dejar el fondo blanco o transparente")
+                            .clicked()
+                            {
+                                self.toggle_remove_bg_tool(ctx);
+                            }
+
+                            if vertical_tool_button(
+                                ui,
+                                Icon::Watermark,
+                                "Marca\nde agua",
+                                is_watermark,
+                                enabled,
+                            )
+                            .on_hover_text("Agregar un logo o imagen PNG con transparencia en una esquina o el centro")
+                            .clicked()
+                            {
+                                self.toggle_watermark_tool();
+                            }
+                        });
+                    });
             });
     }
 
@@ -958,10 +1133,12 @@ impl PapaShopApp {
         let mut action_apply_resize: Option<(u32, u32)> = None;
         let mut action_apply_bc: Option<(i32, i32)> = None;
         let mut action_rotate_cw: Option<u16> = None;
+        let mut action_apply_remove_bg = false;
+        let mut action_apply_watermark = false;
         let mut action_cancel = false;
 
         egui::SidePanel::left("tool_options_panel")
-            .exact_width(275.0)
+            .exact_width(292.0)
             .resizable(false)
             .frame(
                 egui::Frame::NONE
@@ -970,6 +1147,9 @@ impl PapaShopApp {
                     .stroke(Stroke::new(1.0_f32, Color32::from_rgb(64, 68, 80))),
             )
             .show(ctx, |ui| {
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
                 let (img_w, img_h) = self.tabs[tab_idx].dimensions();
 
                 match &mut self.active_tool {
@@ -1443,13 +1623,543 @@ impl PapaShopApp {
                             action_cancel = true;
                         }
                     }
+
+                    ActiveTool::RemoveBg(state) => {
+                        ui.label(RichText::new("Quitar fondo").size(20.0).strong());
+                        ui.add_space(6.0);
+
+                        // Poll background AI thread
+                        if let Some(rx) = &state.pending {
+                            match rx.try_recv() {
+                                Ok(Ok(mask)) => {
+                                    state.mask = Some(mask);
+                                    state.pending = None;
+                                    state.preview_dirty = true;
+                                }
+                                Ok(Err(err)) => {
+                                    state.error = Some(err);
+                                    state.pending = None;
+                                }
+                                Err(mpsc::TryRecvError::Empty) => {
+                                    ctx.request_repaint_after(Duration::from_millis(80));
+                                }
+                                Err(mpsc::TryRecvError::Disconnected) => {
+                                    state.error = Some("Se interrumpió el análisis de IA.".to_string());
+                                    state.pending = None;
+                                }
+                            }
+                        }
+
+                        if state.pending.is_some() {
+                            ui.add_space(16.0);
+                            egui::Frame::NONE
+                                .fill(Color32::from_rgb(33, 37, 46))
+                                .corner_radius(8.0)
+                                .inner_margin(16.0)
+                                .show(ui, |ui| {
+                                    ui.vertical_centered(|ui| {
+                                        ui.add(egui::Spinner::new().size(38.0).color(ACCENT_BLUE));
+                                        ui.add_space(12.0);
+                                        ui.label(
+                                            RichText::new("Buscando el objeto principal...")
+                                                .size(16.5)
+                                                .strong(),
+                                        );
+                                        ui.add_space(6.0);
+                                        let secs = state.started_at.elapsed().as_secs();
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "Esperá unos segundos ({secs} s)."
+                                            ))
+                                            .size(14.5)
+                                            .color(Color32::from_rgb(185, 195, 212)),
+                                        );
+                                    });
+                                });
+
+                            ui.add_space(18.0);
+                            if ui
+                                .add(
+                                    egui::Button::new(RichText::new("Cancelar").size(16.0))
+                                        .min_size(Vec2::new(240.0, 42.0)),
+                                )
+                                .clicked()
+                            {
+                                action_cancel = true;
+                            }
+                        } else if let Some(err) = &state.error {
+                            ui.add_space(8.0);
+                            egui::Frame::NONE
+                                .fill(Color32::from_rgb(76, 36, 38))
+                                .corner_radius(8.0)
+                                .inner_margin(12.0)
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        RichText::new(err)
+                                            .size(14.5)
+                                            .color(Color32::from_rgb(255, 215, 215)),
+                                    );
+                                });
+                            ui.add_space(16.0);
+                            if ui
+                                .add(
+                                    egui::Button::new(RichText::new("Cerrar").size(16.0))
+                                        .min_size(Vec2::new(240.0, 42.0)),
+                                )
+                                .clicked()
+                            {
+                                action_cancel = true;
+                            }
+                        } else if let Some(mask) = &state.mask {
+                            ui.label(
+                                RichText::new("Elegí el fondo y ajustá el borde si hace falta.")
+                                    .size(14.5)
+                                    .color(Color32::from_rgb(200, 208, 220)),
+                            );
+                            ui.add_space(14.0);
+
+                            ui.label(RichText::new("Fondo nuevo:").size(15.5).strong());
+                            ui.add_space(6.0);
+                            ui.horizontal(|ui| {
+                                let white_sel = state.mode == BgMode::White;
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new("Fondo blanco")
+                                                .size(15.0)
+                                                .color(Color32::WHITE),
+                                        )
+                                        .fill(if white_sel {
+                                            ACCENT_BLUE
+                                        } else {
+                                            Color32::from_rgb(56, 61, 72)
+                                        })
+                                        .min_size(Vec2::new(118.0, 40.0)),
+                                    )
+                                    .clicked()
+                                    && !white_sel
+                                {
+                                    state.mode = BgMode::White;
+                                    state.preview_dirty = true;
+                                }
+
+                                let trans_sel = state.mode == BgMode::Transparent;
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new("Transparente")
+                                                .size(15.0)
+                                                .color(Color32::WHITE),
+                                        )
+                                        .fill(if trans_sel {
+                                            ACCENT_BLUE
+                                        } else {
+                                            Color32::from_rgb(56, 61, 72)
+                                        })
+                                        .min_size(Vec2::new(118.0, 40.0)),
+                                    )
+                                    .clicked()
+                                    && !trans_sel
+                                {
+                                    state.mode = BgMode::Transparent;
+                                    state.preview_dirty = true;
+                                }
+                            });
+
+                            ui.add_space(16.0);
+                            ui.label(
+                                RichText::new(format!("Limpieza de borde: {:+}", state.edge_shift))
+                                    .size(15.5)
+                                    .strong(),
+                            );
+                            ui.add_space(6.0);
+                            let prev_edge = state.edge_shift;
+                            ui.horizontal(|ui| {
+                                if ui
+                                    .add(
+                                        egui::Button::new(RichText::new(" - ").size(18.0).strong())
+                                            .min_size(Vec2::new(36.0, 34.0)),
+                                    )
+                                    .clicked()
+                                {
+                                    state.edge_shift = (state.edge_shift - 5).max(-50);
+                                }
+                                ui.spacing_mut().slider_width = 152.0;
+                                ui.add(
+                                    egui::Slider::new(&mut state.edge_shift, -50..=50)
+                                        .show_value(false),
+                                );
+                                if ui
+                                    .add(
+                                        egui::Button::new(RichText::new(" + ").size(18.0).strong())
+                                            .min_size(Vec2::new(36.0, 34.0)),
+                                    )
+                                    .clicked()
+                                {
+                                    state.edge_shift = (state.edge_shift + 5).min(50);
+                                }
+                            });
+                            if state.edge_shift != prev_edge {
+                                state.preview_dirty = true;
+                            }
+
+                            ui.add_space(14.0);
+                            let prev_crop = state.auto_crop;
+                            ui.checkbox(
+                                &mut state.auto_crop,
+                                RichText::new("Recortar y centrar objeto").size(15.5),
+                            );
+                            if state.auto_crop != prev_crop {
+                                state.preview_dirty = true;
+                            }
+
+                            ui.add_space(14.0);
+                            let compare_resp = ui.add(
+                                egui::Button::new(
+                                    RichText::new("Mantener para ver original").size(15.0),
+                                )
+                                .min_size(Vec2::new(240.0, 40.0)),
+                            );
+                            let is_comparing = compare_resp.is_pointer_button_down_on();
+                            if is_comparing != state.comparing_original {
+                                state.comparing_original = is_comparing;
+                                state.preview_dirty = true;
+                            }
+
+                            if state.preview_dirty {
+                                state.preview_dirty = false;
+                                if state.comparing_original {
+                                    self.tabs[tab_idx].clear_preview();
+                                } else {
+                                    let composed = bg_remove::compose_with_mask(
+                                        &self.tabs[tab_idx].image,
+                                        mask,
+                                        state.mode,
+                                        state.edge_shift,
+                                        state.auto_crop,
+                                    );
+                                    self.tabs[tab_idx].set_preview(Some(composed));
+                                }
+                            }
+
+                            ui.add_space(18.0);
+                            ui.separator();
+                            ui.add_space(12.0);
+
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new("Aplicar recorte de fondo")
+                                            .size(16.5)
+                                            .strong()
+                                            .color(Color32::WHITE),
+                                    )
+                                    .fill(GREEN_CONFIRM)
+                                    .min_size(Vec2::new(240.0, 46.0)),
+                                )
+                                .clicked()
+                            {
+                                action_apply_remove_bg = true;
+                            }
+
+                            ui.add_space(8.0);
+                            if ui
+                                .add(
+                                    egui::Button::new(RichText::new("Cancelar").size(16.0))
+                                        .min_size(Vec2::new(240.0, 40.0)),
+                                )
+                                .clicked()
+                            {
+                                action_cancel = true;
+                            }
+                        }
+                    }
+
+                    ActiveTool::Watermark(wm) => {
+                        ui.label(RichText::new("Marca de agua").size(20.0).strong());
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new(
+                                "Agregá un logo o imagen PNG sobre la foto. PapaShop recuerda el último logo elegido.",
+                            )
+                            .size(14.5)
+                            .color(Color32::from_rgb(200, 208, 220)),
+                        );
+                        ui.add_space(12.0);
+
+                        let pick_label = if wm.image.is_some() {
+                            "Cambiar imagen PNG..."
+                        } else {
+                            "Elegir imagen PNG..."
+                        };
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    RichText::new(pick_label)
+                                        .size(16.0)
+                                        .strong()
+                                        .color(Color32::WHITE),
+                                )
+                                .fill(ACCENT_BLUE)
+                                .min_size(Vec2::new(240.0, 44.0)),
+                            )
+                            .clicked()
+                        {
+                            let mut dlg = rfd::FileDialog::new()
+                                .set_title("Elegir imagen de marca de agua (PNG)")
+                                .add_filter("Imagen PNG (*.png)", &["png"])
+                                .add_filter(
+                                    "Todas las imágenes (PNG, WEBP, JPG, BMP)",
+                                    &["png", "webp", "jpg", "jpeg", "bmp"],
+                                );
+                            if let Some(parent) = wm.path.as_ref().and_then(|p| p.parent()) {
+                                dlg = dlg.set_directory(parent);
+                            }
+                            if let Some(chosen) = dlg.pick_file() {
+                                match image_ops::load_image(&chosen) {
+                                    Ok((img, _)) => {
+                                        wm.path = Some(chosen);
+                                        wm.image = Some(img);
+                                        wm.preview_dirty = true;
+                                        wm.save_prefs();
+                                    }
+                                    Err(e) => {
+                                        self.error_message = Some(e);
+                                    }
+                                }
+                            }
+                        }
+
+                        if let Some(p) = &wm.path {
+                            let fname = p
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or("logo.png");
+                            ui.add_space(6.0);
+                            ui.label(
+                                RichText::new(format!("Logo: {fname}"))
+                                    .size(14.5)
+                                    .color(Color32::from_rgb(160, 222, 180)),
+                            );
+                        }
+
+                        ui.add_space(14.0);
+                        ui.label(RichText::new("Ubicación:").size(15.5).strong());
+                        ui.add_space(6.0);
+
+                        let prev_pos = wm.position;
+                        let pos_btn = |ui: &mut egui::Ui,
+                                       current: &mut WatermarkPosition,
+                                       target: WatermarkPosition,
+                                       label: &str,
+                                       width: f32| {
+                            let sel = *current == target;
+                            if ui
+                                .add(
+                                    egui::Button::new(
+                                        RichText::new(label).size(14.5).color(Color32::WHITE),
+                                    )
+                                    .fill(if sel {
+                                        ACCENT_BLUE
+                                    } else {
+                                        Color32::from_rgb(56, 61, 72)
+                                    })
+                                    .min_size(Vec2::new(width, 38.0)),
+                                )
+                                .clicked()
+                            {
+                                *current = target;
+                            }
+                        };
+
+                        ui.horizontal(|ui| {
+                            pos_btn(ui, &mut wm.position, WatermarkPosition::TopLeft, "Arriba izq.", 116.0);
+                            pos_btn(ui, &mut wm.position, WatermarkPosition::TopRight, "Arriba der.", 116.0);
+                        });
+                        ui.add_space(4.0);
+                        pos_btn(ui, &mut wm.position, WatermarkPosition::Center, "Centro", 240.0);
+                        ui.add_space(4.0);
+                        ui.horizontal(|ui| {
+                            pos_btn(ui, &mut wm.position, WatermarkPosition::BottomLeft, "Abajo izq.", 116.0);
+                            pos_btn(ui, &mut wm.position, WatermarkPosition::BottomRight, "Abajo der.", 116.0);
+                        });
+                        if wm.position != prev_pos {
+                            wm.preview_dirty = true;
+                        }
+
+                        ui.add_space(14.0);
+                        ui.label(
+                            RichText::new(format!("Opacidad: {}%", wm.opacity_pct))
+                                .size(15.5)
+                                .strong(),
+                        );
+                        ui.add_space(4.0);
+                        let prev_op = wm.opacity_pct;
+                        ui.horizontal(|ui| {
+                            if ui
+                                .add(
+                                    egui::Button::new(RichText::new(" - ").size(18.0).strong())
+                                        .min_size(Vec2::new(36.0, 34.0)),
+                                )
+                                .clicked()
+                            {
+                                wm.opacity_pct = wm.opacity_pct.saturating_sub(5).max(10);
+                            }
+                            ui.spacing_mut().slider_width = 152.0;
+                            ui.add(
+                                egui::Slider::new(&mut wm.opacity_pct, 10..=100).show_value(false),
+                            );
+                            if ui
+                                .add(
+                                    egui::Button::new(RichText::new(" + ").size(18.0).strong())
+                                        .min_size(Vec2::new(36.0, 34.0)),
+                                )
+                                .clicked()
+                            {
+                                wm.opacity_pct = (wm.opacity_pct + 5).min(100);
+                            }
+                        });
+                        if wm.opacity_pct != prev_op {
+                            wm.preview_dirty = true;
+                        }
+
+                        ui.add_space(12.0);
+                        ui.label(
+                            RichText::new(format!("Tamaño: {}%", wm.size_pct))
+                                .size(15.5)
+                                .strong(),
+                        );
+                        ui.add_space(4.0);
+                        let prev_sz = wm.size_pct;
+                        ui.horizontal(|ui| {
+                            if ui
+                                .add(
+                                    egui::Button::new(RichText::new(" - ").size(18.0).strong())
+                                        .min_size(Vec2::new(36.0, 34.0)),
+                                )
+                                .clicked()
+                            {
+                                wm.size_pct = wm.size_pct.saturating_sub(3).max(5);
+                            }
+                            ui.spacing_mut().slider_width = 152.0;
+                            ui.add(egui::Slider::new(&mut wm.size_pct, 5..=80).show_value(false));
+                            if ui
+                                .add(
+                                    egui::Button::new(RichText::new(" + ").size(18.0).strong())
+                                        .min_size(Vec2::new(36.0, 34.0)),
+                                )
+                                .clicked()
+                            {
+                                wm.size_pct = (wm.size_pct + 3).min(80);
+                            }
+                        });
+                        if wm.size_pct != prev_sz {
+                            wm.preview_dirty = true;
+                        }
+
+                        ui.add_space(14.0);
+                        let compare_resp = ui.add_enabled(
+                            wm.image.is_some(),
+                            egui::Button::new(
+                                RichText::new("Mantener para ver original").size(15.0),
+                            )
+                            .min_size(Vec2::new(240.0, 38.0)),
+                        );
+                        let is_comparing = compare_resp.is_pointer_button_down_on();
+                        if is_comparing != wm.comparing_original {
+                            wm.comparing_original = is_comparing;
+                            wm.preview_dirty = true;
+                        }
+
+                        if wm.preview_dirty {
+                            wm.preview_dirty = false;
+                            if wm.comparing_original {
+                                self.tabs[tab_idx].clear_preview();
+                            } else if let Some(mark_img) = &wm.image {
+                                let preview = image_ops::apply_watermark(
+                                    &self.tabs[tab_idx].image,
+                                    mark_img,
+                                    wm.position,
+                                    wm.size_pct,
+                                    wm.opacity_pct,
+                                );
+                                self.tabs[tab_idx].set_preview(Some(preview));
+                            }
+                        }
+
+                        ui.add_space(16.0);
+                        ui.separator();
+                        ui.add_space(12.0);
+
+                        let apply_btn = egui::Button::new(
+                            RichText::new("Aplicar marca de agua")
+                                .size(16.5)
+                                .strong()
+                                .color(Color32::WHITE),
+                        )
+                        .fill(GREEN_CONFIRM)
+                        .min_size(Vec2::new(240.0, 46.0));
+                        if ui.add_enabled(wm.image.is_some(), apply_btn).clicked() {
+                            action_apply_watermark = true;
+                        }
+
+                        ui.add_space(8.0);
+                        if ui
+                            .add(
+                                egui::Button::new(RichText::new("Cancelar").size(16.0))
+                                    .min_size(Vec2::new(240.0, 40.0)),
+                            )
+                            .clicked()
+                        {
+                            action_cancel = true;
+                        }
+                    }
                 }
+                    });
             });
 
         if action_apply_crop {
             self.apply_crop();
         } else if let Some(deg) = action_rotate_cw {
             self.apply_rotation(deg);
+        } else if action_apply_remove_bg {
+            if let ActiveTool::RemoveBg(state) = &self.active_tool {
+                if let Some(mask) = &state.mask {
+                    let mode = state.mode;
+                    let edge = state.edge_shift;
+                    let auto_crop = state.auto_crop;
+                    if let Some(doc) = self.tabs.get_mut(tab_idx) {
+                        let result = bg_remove::compose_with_mask(
+                            &doc.image, mask, mode, edge, auto_crop,
+                        );
+                        doc.apply_edit(result);
+                        if auto_crop {
+                            doc.needs_fit = true;
+                        }
+                        self.show_toast(match mode {
+                            BgMode::White => "Fondo quitado y reemplazado por blanco",
+                            BgMode::Transparent => "Fondo quitado (transparente)",
+                        });
+                    }
+                }
+            }
+            self.active_tool = ActiveTool::None;
+        } else if action_apply_watermark {
+            if let ActiveTool::Watermark(wm) = &self.active_tool {
+                if let Some(mark_img) = &wm.image {
+                    wm.save_prefs();
+                    let pos = wm.position;
+                    let sz = wm.size_pct;
+                    let op = wm.opacity_pct;
+                    if let Some(doc) = self.tabs.get_mut(tab_idx) {
+                        let result =
+                            image_ops::apply_watermark(&doc.image, mark_img, pos, sz, op);
+                        doc.apply_edit(result);
+                        self.show_toast("Marca de agua aplicada");
+                    }
+                }
+            }
+            self.active_tool = ActiveTool::None;
         } else if let Some((nw, nh)) = action_apply_resize {
             if let Some(doc) = self.tabs.get_mut(tab_idx) {
                 let resized = image_ops::resize_image(&doc.image, nw, nh);

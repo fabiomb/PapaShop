@@ -380,6 +380,129 @@ pub fn rotate_180(img: &RgbaImage) -> RgbaImage {
     image::imageops::rotate180(img)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WatermarkPosition {
+    TopLeft,
+    TopRight,
+    Center,
+    BottomLeft,
+    BottomRight,
+}
+
+impl WatermarkPosition {
+    pub fn as_key(self) -> &'static str {
+        match self {
+            Self::TopLeft => "top_left",
+            Self::TopRight => "top_right",
+            Self::Center => "center",
+            Self::BottomLeft => "bottom_left",
+            Self::BottomRight => "bottom_right",
+        }
+    }
+
+    pub fn from_key(s: &str) -> Self {
+        match s.trim() {
+            "top_left" => Self::TopLeft,
+            "top_right" => Self::TopRight,
+            "center" => Self::Center,
+            "bottom_left" => Self::BottomLeft,
+            _ => Self::BottomRight,
+        }
+    }
+}
+
+/// Composites a watermark PNG onto `base` at the chosen position, size (% of base width), and opacity (%).
+/// Respects both the watermark's own alpha channel and any transparency in `base`.
+pub fn apply_watermark(
+    base: &RgbaImage,
+    watermark: &RgbaImage,
+    position: WatermarkPosition,
+    size_pct: u32,
+    opacity_pct: u32,
+) -> RgbaImage {
+    let (bw, bh) = base.dimensions();
+    let (ww, wh) = watermark.dimensions();
+    if bw == 0 || bh == 0 || ww == 0 || wh == 0 || opacity_pct == 0 {
+        return base.clone();
+    }
+
+    let pct = size_pct.clamp(5, 100) as f64 / 100.0;
+    let mut target_w = ((bw as f64) * pct).round().max(8.0);
+    let aspect = wh as f64 / ww as f64;
+    let mut target_h = (target_w * aspect).round().max(8.0);
+
+    // Prevent very tall logos from overflowing vertically
+    let max_h = (bh as f64) * 0.90;
+    if target_h > max_h {
+        target_h = max_h.max(8.0);
+        target_w = (target_h / aspect).round().max(8.0);
+    }
+
+    let scaled = resize_image(watermark, target_w as u32, target_h as u32);
+    let (sw, sh) = scaled.dimensions();
+
+    let margin = ((bw.min(bh) as f32) * 0.03).round().max(12.0) as u32;
+    let (ox, oy) = match position {
+        WatermarkPosition::TopLeft => (margin.min(bw.saturating_sub(sw)), margin.min(bh.saturating_sub(sh))),
+        WatermarkPosition::TopRight => (
+            bw.saturating_sub(sw).saturating_sub(margin),
+            margin.min(bh.saturating_sub(sh)),
+        ),
+        WatermarkPosition::Center => (bw.saturating_sub(sw) / 2, bh.saturating_sub(sh) / 2),
+        WatermarkPosition::BottomLeft => (
+            margin.min(bw.saturating_sub(sw)),
+            bh.saturating_sub(sh).saturating_sub(margin),
+        ),
+        WatermarkPosition::BottomRight => (
+            bw.saturating_sub(sw).saturating_sub(margin),
+            bh.saturating_sub(sh).saturating_sub(margin),
+        ),
+    };
+
+    let op = (opacity_pct.clamp(0, 100) as f32) / 100.0;
+    let mut out = base.clone();
+
+    for y in 0..sh {
+        let dy = oy + y;
+        if dy >= bh {
+            break;
+        }
+        for x in 0..sw {
+            let dx = ox + x;
+            if dx >= bw {
+                break;
+            }
+            let src = scaled.get_pixel(x, y).0;
+            let sa = (src[3] as f32 / 255.0) * op;
+            if sa <= 0.001 {
+                continue;
+            }
+            let dst = out.get_pixel(dx, dy).0;
+            let da = dst[3] as f32 / 255.0;
+            let out_a = sa + da * (1.0 - sa);
+            if out_a <= 0.001 {
+                continue;
+            }
+            let blend = |sc: u8, dc: u8| -> u8 {
+                let c = (sc as f32 * sa + dc as f32 * da * (1.0 - sa)) / out_a;
+                c.round().clamp(0.0, 255.0) as u8
+            };
+            out.put_pixel(
+                dx,
+                dy,
+                image::Rgba([
+                    blend(src[0], dst[0]),
+                    blend(src[1], dst[1]),
+                    blend(src[2], dst[2]),
+                    (out_a * 255.0).round().clamp(0.0, 255.0) as u8,
+                ]),
+            );
+        }
+    }
+
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -464,6 +587,24 @@ mod tests {
         assert_eq!(rot180.dimensions(), (16, 12));
         assert_eq!(rotate_90_cw(&cw), rot180);
         assert_eq!(rotate_180(&rot180), img);
+    }
+
+    #[test]
+    fn test_watermark_positions_and_opacity() {
+        let base = RgbaImage::from_pixel(200, 100, Rgba([20, 20, 20, 255]));
+        let mark = RgbaImage::from_pixel(40, 20, Rgba([255, 255, 255, 255]));
+
+        // Center watermark at 50% opacity blends white onto dark gray cleanly
+        let centered = apply_watermark(&base, &mark, WatermarkPosition::Center, 25, 50);
+        let mid_px = centered.get_pixel(100, 50).0;
+        assert!(mid_px[0] > 120 && mid_px[0] < 160, "Expected blended mid pixel, got {:?}", mid_px);
+        // Corner remains untouched
+        assert_eq!(centered.get_pixel(2, 2).0, [20, 20, 20, 255]);
+
+        // Bottom-right watermark does not touch center
+        let br = apply_watermark(&base, &mark, WatermarkPosition::BottomRight, 20, 100);
+        assert_eq!(br.get_pixel(100, 50).0, [20, 20, 20, 255]);
+        assert_eq!(br.get_pixel(170, 78).0, [255, 255, 255, 255]);
     }
 
     #[test]

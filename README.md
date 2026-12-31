@@ -9,6 +9,8 @@ Editor de imágenes ultra simple para **Windows 11**, escrito en Rust y pensado 
 - **Tono automático (tono y color)**: Mejora exposición, contraste y balance de color en un solo clic.
 - **Brillo y Contraste**: Vista previa en tiempo real, botones `-`/`+` para ajuste fino y botón *Mantener para ver original*.
 - **Rotar**: Giro sin pérdida de 90° a la derecha, 90° a la izquierda y 180° (dar vuelta) en un solo clic.
+- **Quitar fondo (IA local offline)**: Detecta el objeto principal con RMBG-1.4 (cuantizado) y reemplaza el fondo por **blanco puro** o **transparente**, con ajuste fino de borde y recorte centrado opcional.
+- **Marca de agua (PNG)**: Coloca un logo PNG en cualquiera de las 4 esquinas o el centro, con control de opacidad y tamaño, vista previa en vivo y memoria del último logo elegido.
 - **Pestañas múltiples**: Con asterisco naranja (`*`) cuando hay cambios sin guardar, botón de cierre (`X`) con confirmación y navegación rápida con `Ctrl+Tab` y `Shift+Ctrl+Tab`.
 - **Zoom y movimiento estilo Photoshop**: Rueda del mouse para zoom al cursor, arrastrar directo (o `Espacio + arrastrar` / clic central) para mover, y botón **Ajustar** en la barra inferior.
 - **Deshacer / Rehacer** (`Ctrl+Z` / `Ctrl+Y`) hasta 20 pasos por imagen.

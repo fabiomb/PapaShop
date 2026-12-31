@@ -8,6 +8,7 @@ description = "Editor de imágenes ultra simple para Windows 11"
 eframe = "0.31"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "bmp"] }
 rfd = "0.15"
+ort = { version = "2.0.0-rc.15", default-features = false, features = ["load-dynamic", "std", "api-20"] }
 
 [profile.release]
 opt-level = 3
